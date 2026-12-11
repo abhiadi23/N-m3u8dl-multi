@@ -50,7 +50,7 @@ jobs:
     needs: set-date
 
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.ref }}
 
@@ -58,7 +58,7 @@ jobs:
         run: choco install zip --no-progress --yes
 
       - name: Set up dotnet
-        uses: actions/setup-dotnet@v3
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ env.DOTNET_SDK_VERSION }}
 
@@ -83,7 +83,7 @@ jobs:
     needs: set-date
 
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.ref }}
 
@@ -91,7 +91,7 @@ jobs:
         run: choco install zip --no-progress --yes
 
       - name: Set up dotnet
-        uses: actions/setup-dotnet@v3
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ env.DOTNET_SDK_VERSION }}
 
@@ -130,7 +130,7 @@ jobs:
     needs: set-date
 
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.ref }}
 
@@ -146,7 +146,7 @@ jobs:
           echo $ndkBinPath | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8
 
       - name: Set up dotnet
-        uses: actions/setup-dotnet@v3
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ env.DOTNET_SDK_VERSION }}
 
@@ -177,7 +177,7 @@ jobs:
     needs: set-date
 
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.ref }}
 
@@ -227,7 +227,7 @@ jobs:
     needs: set-date
 
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.ref }}
 
@@ -306,12 +306,12 @@ jobs:
     needs: set-date
 
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.ref }}
 
       - name: Set up dotnet
-        uses: actions/setup-dotnet@v3
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ env.DOTNET_SDK_VERSION }}
       - run: dotnet publish src/N_m3u8DL-RE -r osx-arm64 -c Release -o artifact-arm64 
@@ -363,4 +363,3 @@ jobs:
           draft: false
           allowUpdates: true
           generateReleaseNotes: true
-          discussionCategory: 'Announcements'
