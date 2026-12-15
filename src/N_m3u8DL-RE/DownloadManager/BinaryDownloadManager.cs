@@ -20,23 +20,13 @@ internal sealed class BinaryDownloadManager
     private readonly TimeSpan _readTimeout;
     private readonly int _flushThreshold;
 
-    // Size of one ranged request. N_M3U8DL_RE_BLOCK_MIB (1-64, default 2) changes it: a bigger block lets a source
-    // with a long round trip (a bridge to Telegram) keep several chunks in flight on one connection.
-    private static int DefaultBlockSize()
-    {
-        return int.TryParse(Environment.GetEnvironmentVariable("N_M3U8DL_RE_BLOCK_MIB"), out var mib)
-            ? Math.Clamp(mib, 1, 64) * 1024 * 1024
-            : 2 * 1024 * 1024;
-    }
-
-    public BinaryDownloadManager(HttpClient? client = null, int? blockSize = null,
+    public BinaryDownloadManager(HttpClient? client = null, int blockSize = 2 * 1024 * 1024,
         TimeSpan? readTimeout = null, int flushThreshold = 32 * 1024 * 1024)
     {
-        var block = blockSize ?? DefaultBlockSize();
-        ArgumentOutOfRangeException.ThrowIfLessThan(block, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(blockSize, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(flushThreshold, 1);
         _client = client ?? HTTPUtil.AppHttpClient;
-        _blockSize = block;
+        _blockSize = blockSize;
         _flushThreshold = flushThreshold;
         _readTimeout = readTimeout ?? TimeSpan.FromSeconds(30);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_readTimeout, TimeSpan.Zero, nameof(readTimeout));
