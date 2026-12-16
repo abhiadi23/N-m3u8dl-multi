@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Diagnostics;
@@ -20,16 +21,43 @@ internal sealed class BinaryDownloadManager
     private readonly TimeSpan _readTimeout;
     private readonly int _flushThreshold;
 
-    public BinaryDownloadManager(HttpClient? client = null, int blockSize = 2 * 1024 * 1024,
+    public BinaryDownloadManager(HttpClient? client = null, int? blockSize = null,
         TimeSpan? readTimeout = null, int flushThreshold = 32 * 1024 * 1024)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(blockSize, 1);
+        // N_M3U8DL_RE_BLOCK_MIB: size of one ranged block (1-64 MiB). A host that serves the blocks from a fixed pool of
+        // workers (cbgram's bridge) asks for bigger ones so each worker keeps its whole pipeline busy.
+        var size = blockSize ?? EnvInt("N_M3U8DL_RE_BLOCK_MIB", 1, 64, 2) * 1024 * 1024;
+        ArgumentOutOfRangeException.ThrowIfLessThan(size, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(flushThreshold, 1);
         _client = client ?? HTTPUtil.AppHttpClient;
-        _blockSize = blockSize;
+        _blockSize = size;
         _flushThreshold = flushThreshold;
         _readTimeout = readTimeout ?? TimeSpan.FromSeconds(30);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_readTimeout, TimeSpan.Zero, nameof(readTimeout));
+    }
+
+    private static int EnvInt(string name, int min, int max, int fallback)
+    {
+        return int.TryParse(Environment.GetEnvironmentVariable(name), out var value)
+            ? Math.Clamp(value, min, max)
+            : fallback;
+    }
+
+    /// <summary>Block buffers of one download, reused: a 2-64 MiB array is a large-object-heap allocation, and a new one
+    /// per block grew the process and made the collector pause (speed dips). At most window + 1 are alive at once.</summary>
+    private sealed class BlockPool(int size)
+    {
+        private readonly ConcurrentBag<byte[]> _free = new();
+
+        public byte[] Rent(int count) => count == size && _free.TryTake(out var block) ? block : new byte[count];
+
+        public void Return(byte[] block)
+        {
+            if (block.Length == size)
+            {
+                _free.Add(block);
+            }
+        }
     }
 
     // MPD 中的整文件也复用同一下载器；直接 GET 并验证 Range，避免依赖 HEAD。
@@ -123,8 +151,11 @@ internal sealed class BinaryDownloadManager
         string metadataPath, string metadataKey, Action<long>? onWritten, Action<int>? onReceived,
         Action<long>? onDownloaded, BandwidthLimiter? limiter, CancellationToken token)
     {
-        var concurrency = Math.Min(threadCount, 16);
-        var window = Math.Min(concurrency * 2, 32);
+        // N_M3U8DL_RE_MAX_CONNECTIONS: how many blocks are requested at once (default 16, as before). Finished blocks
+        // wait in RAM for the ordered writer, so the window is only a little wider than the requests in flight.
+        var concurrency = Math.Min(threadCount, EnvInt("N_M3U8DL_RE_MAX_CONNECTIONS", 1, 128, 16));
+        var window = concurrency + Math.Max(2, concurrency / 2);
+        var blocks = new BlockPool(_blockSize);
         using var slots = new SemaphoreSlim(concurrency);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = new Queue<Task<byte[]>>();
@@ -150,7 +181,7 @@ internal sealed class BinaryDownloadManager
                 var from = nextOffset;
                 var count = (int)Math.Min(_blockSize, length - from);
                 pending.Enqueue(FetchBlockAsync(url, from, count, length, validator, headers, retryCount,
-                    slots, onReceived, TrackDownloaded, limiter, stop.Token));
+                    slots, blocks, onReceived, TrackDownloaded, limiter, stop.Token));
                 nextOffset += count;
             }
         }
@@ -169,6 +200,7 @@ internal sealed class BinaryDownloadManager
                 var data = await pending.Dequeue();
                 await output.WriteAsync(data, stop.Token);
                 written += data.Length;
+                blocks.Return(data);
                 onWritten?.Invoke(written);
                 if (written - committed >= _flushThreshold)
                 {
@@ -208,9 +240,10 @@ internal sealed class BinaryDownloadManager
 
     private async Task<byte[]> FetchBlockAsync(string url, long from, int count, long totalLength,
         RangeConditionHeaderValue? validator, Dictionary<string, string> headers, int retries, SemaphoreSlim slots,
-        Action<int>? onReceived, Action<int> onDownloadedDelta, BandwidthLimiter? limiter, CancellationToken token)
+        BlockPool blocks, Action<int>? onReceived, Action<int> onDownloadedDelta, BandwidthLimiter? limiter, CancellationToken token)
     {
         await slots.WaitAsync(token);
+        byte[]? data = null;   // taken once the server has answered, so a request that still waits holds no RAM
         try
         {
             for (var attempt = 0; ; attempt++)
@@ -229,13 +262,13 @@ internal sealed class BinaryDownloadManager
                     {
                         throw new InvalidDataException($"Invalid range response for bytes {from}-{to}.");
                     }
-                    var data = new byte[count];
+                    data ??= blocks.Rent(count);
                     await using var input = await response.Content.ReadAsStreamAsync(token);
                     var received = 0;
                     while (received < data.Length)
                     {
                         var read = await ReadWithTimeoutAsync(input,
-                            data.AsMemory(received, Math.Min(128 * 1024, data.Length - received)), token);
+                            data.AsMemory(received, Math.Min(512 * 1024, data.Length - received)), token);
                         if (read == 0)
                         {
                             throw new EndOfStreamException($"Range response ended after {received} of {data.Length} bytes.");
