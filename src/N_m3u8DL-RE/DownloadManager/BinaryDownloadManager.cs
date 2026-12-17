@@ -151,12 +151,17 @@ internal sealed class BinaryDownloadManager
         string metadataPath, string metadataKey, Action<long>? onWritten, Action<int>? onReceived,
         Action<long>? onDownloaded, BandwidthLimiter? limiter, CancellationToken token)
     {
-        // N_M3U8DL_RE_MAX_CONNECTIONS: how many blocks are requested at once (default 16, as before). Finished blocks
-        // wait in RAM for the ordered writer, so the window is only a little wider than the requests in flight.
+        // N_M3U8DL_RE_MAX_CONNECTIONS: how many blocks the server is expected to work on at once (default 16, as before).
+        // N_M3U8DL_RE_PREFETCH (default 1 = as before): ask for blocks that many times further ahead. A host that works on a
+        // few blocks at a time and queues the rest (cbgram's bridge: 4 connections) gets its next blocks requested before
+        // it needs them, so a connection that finishes a block finds the next request already waiting. A request that is
+        // only waiting holds no RAM (its buffer is rented once the server answers). Never more than the thread count.
+        // Finished blocks wait in RAM for the ordered writer, so the window is only a little wider than the requests asked.
         var concurrency = Math.Min(threadCount, EnvInt("N_M3U8DL_RE_MAX_CONNECTIONS", 1, 128, 16));
-        var window = concurrency + Math.Max(2, concurrency / 2);
+        var asked = Math.Min(threadCount, concurrency * EnvInt("N_M3U8DL_RE_PREFETCH", 1, 16, 1));
+        var window = asked + Math.Max(2, concurrency / 2);
         var blocks = new BlockPool(_blockSize);
-        using var slots = new SemaphoreSlim(concurrency);
+        using var slots = new SemaphoreSlim(asked);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = new Queue<Task<byte[]>>();
         long nextOffset = resumeOffset;
