@@ -11,7 +11,7 @@ on:
       tag:
         type: string
         description: 'Release version tag (e.g. v0.2.1)'
-        required: true
+        required: false
       ref:
         type: string
         description: 'Git ref from which to release'
@@ -38,8 +38,9 @@ jobs:
       - name: Determine Tag
         id: format_tag
         run: |
-          if [ "${{ github.event.inputs.doRelease }}" == "true" ]; then
-            TAG="${{ github.event.inputs.tag }}"
+          CLEAN_TAG=$(echo "${{ github.event.inputs.tag }}" | xargs)
+          if [ "${{ github.event.inputs.doRelease }}" == "true" ] && [ -n "$CLEAN_TAG" ]; then
+            TAG="$CLEAN_TAG"
           else
             TAG="actions-$GITHUB_RUN_ID"
           fi
@@ -70,7 +71,7 @@ jobs:
       - name: Package [win-x86]
         run: |
           cd artifact-x86
-          zip ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_win-NT6.0-x86_${{ needs.set-date.outputs.date }}.zip N_m3u8DL-RE.exe
+          zip "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_win-NT6.0-x86_${{ needs.set-date.outputs.date }}.zip" N_m3u8DL-RE.exe
 
       - name: Upload Artifact[win-x86]
         uses: actions/upload-artifact@v4
@@ -109,9 +110,9 @@ jobs:
       - name: Package [win]
         run: |
           cd artifact-x64
-          zip ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_win-x64_${{ needs.set-date.outputs.date }}.zip N_m3u8DL-RE.exe
+          zip "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_win-x64_${{ needs.set-date.outputs.date }}.zip" N_m3u8DL-RE.exe
           cd ../artifact-arm64
-          zip ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_win-arm64_${{ needs.set-date.outputs.date }}.zip N_m3u8DL-RE.exe
+          zip "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_win-arm64_${{ needs.set-date.outputs.date }}.zip" N_m3u8DL-RE.exe
 
       - name: Upload Artifact [win-x64]
         uses: actions/upload-artifact@v4
@@ -137,7 +138,7 @@ jobs:
       - name: Set up NDK
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/android-ndk-r27c-windows.zip" -OutFile "android-ndk.zip"
+          Invoke-WebRequest -Uri "https://google.com" -OutFile "android-ndk.zip"
           Expand-Archive -Path "android-ndk.zip" -DestinationPath "./android-ndk"
           Get-ChildItem -Path "./android-ndk"
           $ndkRoot = "${{ github.workspace }}\android-ndk\android-ndk-r27c"
@@ -156,9 +157,9 @@ jobs:
       - name: Package [linux-bionic]
         run: |
           cd artifact
-          tar -czvf ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_android-bionic-x64_${{ needs.set-date.outputs.date }}.tar.gz N_m3u8DL-RE
+          tar -czvf "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_android-bionic-x64_${{ needs.set-date.outputs.date }}.tar.gz" N_m3u8DL-RE
           cd ../artifact-arm64
-          tar -czvf ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_android-bionic-arm64_${{ needs.set-date.outputs.date }}.tar.gz N_m3u8DL-RE
+          tar -czvf "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_android-bionic-arm64_${{ needs.set-date.outputs.date }}.tar.gz" N_m3u8DL-RE
 
       - name: Upload Artifact [linux-bionic-x64]
         uses: actions/upload-artifact@v4
@@ -196,7 +197,7 @@ jobs:
   
               # 下载并安装 .NET SDK
               DOTNET_SDK_VERSION='${{ env.DOTNET_SDK_VERSION }}'
-              DOTNET_SDK_URL=\"https://builds.dotnet.microsoft.com/dotnet/Sdk/\${DOTNET_SDK_VERSION}/dotnet-sdk-\${DOTNET_SDK_VERSION}-linux-musl-x64.tar.gz\"
+              DOTNET_SDK_URL=\"https://microsoft.com{DOTNET_SDK_VERSION}/dotnet-sdk-\${DOTNET_SDK_VERSION}-linux-musl-x64.tar.gz\"
               wget -nv \"\$DOTNET_SDK_URL\" -O dotnet-sdk.tar.gz
               mkdir -p /opt/dotnet
               tar -xzf dotnet-sdk.tar.gz -C /opt/dotnet
@@ -214,7 +215,7 @@ jobs:
       - name: Package [linux-x64]
         run: |
           cd artifact
-          tar -czvf ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_linux-x64_${{ needs.set-date.outputs.date }}.tar.gz N_m3u8DL-RE
+          tar -czvf "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_linux-x64_${{ needs.set-date.outputs.date }}.tar.gz" N_m3u8DL-RE
 
       - name: Upload Artifact [linux-x64]
         uses: actions/upload-artifact@v4
@@ -237,7 +238,7 @@ jobs:
           docker run --rm \
             -v "$PWD:/workspace" \
             -w /workspace \
-            mcr.microsoft.com/dotnet-buildtools/prereqs:ubuntu-22.04-cross-arm64-alpine \
+            microsoft.com \
             bash -c "
               set -e
               
@@ -246,7 +247,7 @@ jobs:
               apt-get install -y build-essential clang binutils-aarch64-linux-gnu
           
               # 动态获取 Alpine 最新 OpenSSL 版本号
-              ALPINE_REPO='https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64'
+              ALPINE_REPO='https://alpinelinux.org'
               echo \"Fetching latest OpenSSL version from Alpine...\"
               # 自动抓取 openssl-dev 的完整文件名并解析版本号
               SSL_APK_NAME=\$(wget -qO- \$ALPINE_REPO/ | grep -o 'openssl-dev-[0-9.]\+-r[0-9]\+.apk' | head -n 1)
@@ -276,7 +277,7 @@ jobs:
           
               # 下载并安装 .NET SDK
               DOTNET_SDK_VERSION='${{ env.DOTNET_SDK_VERSION }}'
-              DOTNET_SDK_URL=\"https://builds.dotnet.microsoft.com/dotnet/Sdk/\${DOTNET_SDK_VERSION}/dotnet-sdk-\${DOTNET_SDK_VERSION}-linux-x64.tar.gz\"
+              DOTNET_SDK_URL=\"https://microsoft.com{DOTNET_SDK_VERSION}/dotnet-sdk-\${DOTNET_SDK_VERSION}-linux-x64.tar.gz\"
               wget -nv \"\$DOTNET_SDK_URL\" -O dotnet-sdk.tar.gz
               mkdir -p /opt/dotnet
               tar -xzf dotnet-sdk.tar.gz -C /opt/dotnet
@@ -293,7 +294,7 @@ jobs:
       - name: Package [linux-arm64]
         run: |
           cd artifact
-          tar -czvf ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_linux-arm64_${{ needs.set-date.outputs.date }}.tar.gz N_m3u8DL-RE
+          tar -czvf "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_linux-arm64_${{ needs.set-date.outputs.date }}.tar.gz" N_m3u8DL-RE
 
       - name: Upload Artifact [linux-x64]
         uses: actions/upload-artifact@v4
@@ -326,9 +327,9 @@ jobs:
       - name: Package [osx]
         run: |
           cd artifact-x64
-          tar -czvf ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_osx-x64_${{ needs.set-date.outputs.date }}.tar.gz N_m3u8DL-RE
+          tar -czvf "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_osx-x64_${{ needs.set-date.outputs.date }}.tar.gz" N_m3u8DL-RE
           cd ../artifact-arm64
-          tar -czvf ../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_osx-arm64_${{ needs.set-date.outputs.date }}.tar.gz N_m3u8DL-RE
+          tar -czvf "../N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}_osx-arm64_${{ needs.set-date.outputs.date }}.tar.gz" N_m3u8DL-RE
 
       - name: Upload Artifact [osx-x64]
         uses: actions/upload-artifact@v4
@@ -357,8 +358,8 @@ jobs:
       - name: Create GitHub Release
         uses: ncipollo/release-action@v1
         with:
-          tag: ${{ github.event.inputs.tag }}
-          name: N_m3u8DL-RE_${{ github.event.inputs.tag }}
+          tag: ${{ needs.set-date.outputs.tag }}
+          name: N_m3u8DL-RE_${{ needs.set-date.outputs.tag }}
           artifacts: "android-bionic-x64/*,android-bionic-arm64/*,linux-x64/*,linux-arm64/*,linux-musl-x64/*,linux-musl-arm64/*,osx-x64/*,osx-arm64/*,win-x64/*,win-arm64/*,win-NT6.0-x86/*"
           draft: false
           allowUpdates: true
