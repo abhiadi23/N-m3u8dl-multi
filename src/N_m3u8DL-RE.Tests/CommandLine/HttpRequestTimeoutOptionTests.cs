@@ -35,7 +35,7 @@ public class HttpRequestTimeoutOptionTests
         var getOptions = typeof(CommandInvoker).GetMethod("GetOptions", BindingFlags.Static | BindingFlags.NonPublic)!;
         var options = Assert.IsType<MyOption>(getOptions.Invoke(null, [result]));
         Assert.Equal(seconds != null, options.HttpRequestTimeoutSpecified);
-        Assert.Equal(seconds == "0.5" ? 0.5 : 100, options.HttpRequestTimeout);
+        Assert.Equal(seconds == null ? 15 : double.Parse(seconds, System.Globalization.CultureInfo.InvariantCulture), options.HttpRequestTimeout);
         Assert.Equal(asVod, options.LivePerformAsVod);
     }
 

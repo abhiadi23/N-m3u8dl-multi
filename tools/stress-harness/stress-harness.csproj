@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stand-alone stress test for the direct-file Range downloader. Needs only the .NET SDK and no NuGet packages.
+       Usage: run this project in Release mode, passing sizeMiB, blockMiB (0 = default), threads, and clean / faults / storm as program arguments. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>13.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../../src/N_m3u8DL-RE/DownloadManager/BinaryDownloadManager.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../src/N_m3u8DL-RE.Common/Entity/WebSourceResult.cs" />
+  </ItemGroup>
+</Project>

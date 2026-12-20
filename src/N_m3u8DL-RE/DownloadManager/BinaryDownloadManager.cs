@@ -16,6 +16,9 @@ namespace N_m3u8DL_RE.DownloadManager;
 /// </summary>
 internal sealed class BinaryDownloadManager
 {
+    private const int ResumeAlignment = 1024 * 1024;
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
+
     private readonly HttpClient _client;
     private readonly int _blockSize;
     private readonly TimeSpan _readTimeout;
@@ -26,7 +29,7 @@ internal sealed class BinaryDownloadManager
     {
         // N_M3U8DL_RE_BLOCK_MIB: size of one ranged block (1-64 MiB). A host that serves the blocks from a fixed pool of
         // workers (cbgram's bridge) asks for bigger ones so each worker keeps its whole pipeline busy.
-        var size = blockSize ?? EnvInt("N_M3U8DL_RE_BLOCK_MIB", 1, 64, 2) * 1024 * 1024;
+        var size = blockSize ?? EnvInt("N_M3U8DL_RE_BLOCK_MIB", 1, 64, 4) * 1024 * 1024;
         ArgumentOutOfRangeException.ThrowIfLessThan(size, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(flushThreshold, 1);
         _client = client ?? HTTPUtil.AppHttpClient;
@@ -58,6 +61,75 @@ internal sealed class BinaryDownloadManager
                 _free.Add(block);
             }
         }
+    }
+
+    /// <summary>Concurrency gate that backs off when the host rate-limits (429 / 5xx, e.g. a Telegram FLOOD_WAIT relayed by the
+    /// bridge) and creeps back up after a run of clean blocks (additive increase, one permit per cut). It never drops
+    /// below one permit, so a download always keeps making progress.</summary>
+    private sealed class AdaptiveSlots(int max) : IDisposable
+    {
+        private const int RecoverAfter = 16;   // consecutive good blocks before one permit comes back
+        private readonly SemaphoreSlim _gate = new(max, max);
+        private readonly object _lock = new();
+        private int _withheld;      // permits taken out of circulation
+        private int _pendingCuts;   // cuts waiting for a permit to be released
+        private int _streak;
+
+        public Task WaitAsync(CancellationToken token) => _gate.WaitAsync(token);
+
+        public void Release()
+        {
+            lock (_lock)
+            {
+                if (_pendingCuts > 0)
+                {
+                    _pendingCuts--;
+                    _withheld++;
+                    return;
+                }
+            }
+            _gate.Release();
+        }
+
+        public void Throttled()
+        {
+            lock (_lock)
+            {
+                _streak = 0;
+                if (max - _withheld - _pendingCuts > 1)
+                {
+                    _pendingCuts++;
+                }
+            }
+        }
+
+        public void Succeeded()
+        {
+            var give = false;
+            lock (_lock)
+            {
+                if (++_streak < RecoverAfter)
+                {
+                    return;
+                }
+                _streak = 0;
+                if (_pendingCuts > 0)
+                {
+                    _pendingCuts--;
+                }
+                else if (_withheld > 0)
+                {
+                    _withheld--;
+                    give = true;
+                }
+            }
+            if (give)
+            {
+                _gate.Release();
+            }
+        }
+
+        public void Dispose() => _gate.Dispose();
     }
 
     // MPD 中的整文件也复用同一下载器；直接 GET 并验证 Range，避免依赖 HEAD。
@@ -111,6 +183,10 @@ internal sealed class BinaryDownloadManager
         var metadataKey = GetMetadataKey(source.Url, expectedLength, validator, headers);
         var resumeOffset = PreparePartialFile(temporaryPath, metadataPath, metadataKey,
             supportsRanges && validator != null, expectedLength);
+        if (expectedLength is long needed)
+        {
+            EnsureFreeSpace(temporaryPath, needed - (supportsRanges ? resumeOffset : 0));
+        }
         if (supportsRanges && expectedLength is long totalLength)
         {
             await DownloadRangesAsync(source.Url, temporaryPath, totalLength, validator, headers,
@@ -129,6 +205,30 @@ internal sealed class BinaryDownloadManager
         }
         File.Move(temporaryPath, outputPath);
         File.Delete(metadataPath);
+    }
+
+    // Fail before the first byte rather than hours in: only a clear shortfall is an error, and any problem while
+    // querying the drive (network paths, unusual mounts) is ignored.
+    private static void EnsureFreeSpace(string path, long needed)
+    {
+        long? free = null;
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(directory))
+            {
+                free = new DriveInfo(directory).AvailableFreeSpace;
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return;
+        }
+        if (free is long available && needed > 0 && available < needed)
+        {
+            throw new IOException(
+                $"Not enough free disk space: {needed:N0} bytes needed, {available:N0} available.");
+        }
     }
 
     private async Task<bool> SupportsRangesAsync(string url, long length, RangeConditionHeaderValue? validator,
@@ -159,11 +259,12 @@ internal sealed class BinaryDownloadManager
         // Finished blocks wait in RAM for the ordered writer, so the window is only a little wider than the requests asked.
         var concurrency = Math.Min(threadCount, EnvInt("N_M3U8DL_RE_MAX_CONNECTIONS", 1, 128, 16));
         var asked = Math.Min(threadCount, concurrency * EnvInt("N_M3U8DL_RE_PREFETCH", 1, 16, 1));
-        var window = asked + Math.Max(2, concurrency / 2);
+        var window = asked + Math.Max(4, asked);
         var blocks = new BlockPool(_blockSize);
-        using var slots = new SemaphoreSlim(asked);
+        using var slots = new AdaptiveSlots(asked);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = new Queue<Task<byte[]>>();
+        resumeOffset -= resumeOffset % Math.Min(ResumeAlignment, _blockSize);
         long nextOffset = resumeOffset;
         long written = resumeOffset;
         long committed = resumeOffset;
@@ -244,7 +345,7 @@ internal sealed class BinaryDownloadManager
     }
 
     private async Task<byte[]> FetchBlockAsync(string url, long from, int count, long totalLength,
-        RangeConditionHeaderValue? validator, Dictionary<string, string> headers, int retries, SemaphoreSlim slots,
+        RangeConditionHeaderValue? validator, Dictionary<string, string> headers, int retries, AdaptiveSlots slots,
         BlockPool blocks, Action<int>? onReceived, Action<int> onDownloadedDelta, BandwidthLimiter? limiter, CancellationToken token)
     {
         await slots.WaitAsync(token);
@@ -255,12 +356,15 @@ internal sealed class BinaryDownloadManager
             {
                 token.ThrowIfCancellationRequested();
                 var credited = 0;
+                TimeSpan? serverDelay = null;
                 try
                 {
                     var to = from + count - 1;
                     using var response = await SendAsync(url, headers, from, to, validator, token);
                     if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
                     {
+                        serverDelay = GetRetryAfter(response);
+                        slots.Throttled();
                         response.EnsureSuccessStatusCode();
                     }
                     if (!IsExpectedRange(response, from, to, totalLength, validator))
@@ -291,13 +395,14 @@ internal sealed class BinaryDownloadManager
                     {
                         throw new InvalidDataException($"Range response exceeded bytes {from}-{to}.");
                     }
+                    slots.Succeeded();
                     return data;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException && attempt < retries &&
-                                           ex is HttpRequestException or IOException)
+                catch (Exception ex) when (attempt < retries && IsRetriable(ex, token))
                 {
                     onDownloadedDelta(-credited);
-                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(500 * (attempt + 1), 5000)), token);
+                    var delay = serverDelay ?? TimeSpan.FromMilliseconds(Math.Min(500 * (attempt + 1), 5000));
+                    await Task.Delay(delay > MaxRetryDelay ? MaxRetryDelay : delay, token);
                 }
                 catch
                 {
@@ -310,6 +415,31 @@ internal sealed class BinaryDownloadManager
         {
             slots.Release();
         }
+    }
+
+    // A block is retried on network errors, bad or truncated range answers, and HttpClient's own header timeout
+    // (a TaskCanceledException while the download itself was not cancelled).
+    private static bool IsRetriable(Exception ex, CancellationToken token) => ex switch
+    {
+        OperationCanceledException => !token.IsCancellationRequested,
+        HttpRequestException or IOException or InvalidDataException => true,
+        _ => false
+    };
+
+    // 429 / 503 from a rate-limiting host (e.g. the bridge reporting a Telegram FLOOD_WAIT): wait as long as it asks.
+    private static TimeSpan? GetRetryAfter(HttpResponseMessage response)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        if (retryAfter?.Delta is { } delta)
+        {
+            return delta < TimeSpan.Zero ? TimeSpan.Zero : delta;
+        }
+        if (retryAfter?.Date is { } date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
+        }
+        return null;
     }
 
     private async Task DownloadSequentialAsync(WebSourceResult source, string path, long? length,

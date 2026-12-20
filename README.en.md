@@ -167,9 +167,9 @@ Options:
   --save-pattern <save-pattern>                           Set output filename pattern. Use "--morehelp save-pattern" for variables and examples
   --log-file-path <log-file-path>                         Set log file path, Example: C:\Logs\log.txt
   --base-url <base-url>                                   Set BaseURL
-  --thread-count <number>                                 Set download thread count [default: 10]
-  --download-retry-count <number>                         Retries per segment; live segments retry separately within a bounded recovery window [default: 7]
-  --http-request-timeout <seconds>                        HTTP timeout in seconds; live segment waits are capped at twice the segment duration, including manual settings; bounds read stalls, not total download time [default: 100]
+  --thread-count <number>                                 Set download thread count [default: 8]
+  --download-retry-count <number>                         Retries per segment; live segments retry separately within a bounded recovery window [default: 5]
+  --http-request-timeout <seconds>                        HTTP timeout in seconds; live segment waits are capped at twice the segment duration, including manual settings; bounds read stalls, not total download time [default: 15]
   --http-version <1.1|2>                                 HTTP version; defaults to 1.1; selecting 2 prefers HTTP/2 and allows fallback to HTTP/1.1 [default: 1.1]
   --force-ansi-console                                    Force assuming the terminal supports ANSI output
   --no-ansi-color                                         Remove ANSI colors
@@ -177,13 +177,13 @@ Options:
   --skip-merge                                            Skip segments merge [default: False]
   --skip-download                                         Skip download [default: False]
   --check-segments-count                                  Check if the actual number of segments downloaded matches the expected number [default: True]
-  --binary-merge                                          Binary merge [default: False]
+  --binary-merge                                          Binary merge [default: True]
   --ffmpeg-concat-mode <DEMUXER|LOCAL_HTTP|PROTOCOL>      FFmpeg merge input: LOCAL_HTTP local virtual input (default), PROTOCOL opens all segments directly, DEMUXER uses a file list [default: LOCAL_HTTP]
   --use-ffmpeg-concat-demuxer                             Merge with the concat demuxer; equivalent to --ffmpeg-concat-mode DEMUXER, taking precedence when both are supplied at the same level [default: False]
   --del-after-done                                        Delete temporary files when done [default: True]
   --no-date-info                                          Date information is not written during muxing [default: False]
-  --no-log                                                Disable log file output [default: False]
-  --write-meta-json                                       Write meta json after parsed [default: True]
+  --no-log                                                Disable log file output [default: True]
+  --write-meta-json                                       Write meta json after parsed [default: False]
   --append-url-params                                     Append input URL query parameters to segments; local manifests use --base-url parameters [default: False]
   -mt, --concurrent-download                              Concurrently download the selected audio, video and subtitles [default: False]
   -H, --header <header>                                   Pass custom header(s) to server, Example:
@@ -487,3 +487,16 @@ This software is intended for learning and technical research purposes only. Use
 ## Donate
 
 <a href="https://www.buymeacoffee.com/nilaoda" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="41" width="174"></a>
+
+## Direct file downloads (`.mkv` / `.mp4` / any HTTP file)
+
+Direct URLs are downloaded as parallel HTTP Range blocks that may finish in any order. One writer puts them on disk in order, so the file is always sequential and complete. Each block is requested exactly once unless it fails.
+
+- **Retries:** network errors, truncated or invalid range answers, `429`/`5xx` and header timeouts are retried up to `--download-retry-count` times. A `Retry-After` header is honored (capped at 30 s).
+- **Adaptive concurrency:** on `429`/`5xx` the number of parallel requests is reduced (never below 1) and restored after 16 clean blocks, which avoids flood-wait cascades on rate-limited hosts such as a Telegram MTProto bridge.
+- **Disk space:** the free space of the target drive is checked before the first byte is written.
+- **Resume:** works when the server sends an `ETag` or `Last-Modified` header; resumes on a 1 MiB boundary.
+
+Tuning (environment variables): `N_M3U8DL_RE_BLOCK_MIB` (block size, default 4), `N_M3U8DL_RE_MAX_CONNECTIONS` (default 16), `N_M3U8DL_RE_PREFETCH` (default 1).
+
+Stress test (no NuGet needed): build and run `tools/stress-harness` in Release mode with the arguments `sizeMiB blockMiB threads mode`, where mode is `clean`, `faults` or `storm`.
